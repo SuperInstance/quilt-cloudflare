@@ -32,11 +32,11 @@
   "author": "SuperInstance",
   "license": "Apache-2.0",
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261023.1",
+    "@cloudflare/workers-types": "^5.20261217.1",
     "typescript": "~6.0.3",
-    "wrangler": "^4.152.0",
-    "eslint": "^10.13.0",
-    "@typescript-eslint/parser": "^8.72.0",
-    "@typescript-eslint/eslint-plugin": "^8.72.0"
+    "wrangler": "^4.176.0",
+    "eslint": "^10.17.0",
+    "@typescript-eslint/parser": "^8.76.0",
+    "@typescript-eslint/eslint-plugin": "^8.76.0"
   }
 }
