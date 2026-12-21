@@ -30,7 +30,7 @@
     "runtime"
   ],
   "author": "SuperInstance",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261023.1",
     "typescript": "~6.0.3",
