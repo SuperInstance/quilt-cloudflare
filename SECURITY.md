@@ -31,8 +31,9 @@ We aim to:
 ## Sandboxing and trust model
 
 Quilt evaluates cells. Cells can be:
-- **Pure** (`value`, `formula`) — safe by construction
-- **Sandboxed** (`program` in TS uses `new Function` with a restricted scope) — limited risk
+- **Data** (`value`) — never executed
+- **Expressions** (`formula`, and the routes and conditions of `router` and `listener`) — worked out by the engine, from a [list of what they can use](https://github.com/SuperInstance/quilt/blob/main/docs/formulas.md), with bounded work
+- **Code** (`program`) — JavaScript. Workers do not run it. If you use the engine in another host that does, it has everything that process can do; there is no sandbox
 - **Trusted** (`api`, `sensor`, `io`, `ai`) — these make network calls or invoke external services
 
 Never load a sheet from an untrusted source without reviewing every cell. The `quilt validate <file>` command checks the structural schema; it does not check that the contents of `program`, `api`, or `io` cells are safe.
