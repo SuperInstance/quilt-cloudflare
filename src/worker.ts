@@ -129,8 +129,9 @@ export class D1Storage implements CellStorage {
       .bind(sheetId)
       .all();
     const cells: Cell[] = (cellsRes.results || []).map((row: any) => {
-      let value: any = row.value;
-      try { value = JSON.parse(row.value); } catch {}
+      // NULL means the cell has no value of its own (a formula, say)
+      let value: any = row.value ?? undefined;
+      try { if (value !== undefined) value = JSON.parse(value); } catch {}
       let metadata: any = {};
       try { metadata = row.metadata ? JSON.parse(row.metadata) : {}; } catch {}
       return {
@@ -158,7 +159,8 @@ export class D1Storage implements CellStorage {
           sheetId,
           cell.id,
           cell.kind,
-          JSON.stringify(cell.value),
+          // D1 refuses undefined
+          cell.value === undefined ? null : JSON.stringify(cell.value),
           typeof cell.value,
           cell.config.t || 0,
           cell.config.author || this.author,
@@ -842,6 +844,7 @@ export default {
 
       if (url.pathname.startsWith('/cell/')) {
         const id = decodeURIComponent(url.pathname.slice(6));
+        await engine.loadFromStorage();
         const result = await engine.get(id);
         return Response.json(result, { headers: corsHeaders() });
       }
