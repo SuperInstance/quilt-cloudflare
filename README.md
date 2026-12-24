@@ -4,10 +4,15 @@
 
 The same cell model, the same YAML sheets, but every cell is persisted in D1, every value is searchable via Vectorize, every state change fans out across the edge. Build a personal data mesh that lives on Cloudflare's infrastructure.
 
-> **Read this first.** Workers do not allow code to be generated from strings, and
-> this engine evaluates formulas, programs and listeners with `new Function`. On a
-> Worker (and under `wrangler dev`) those cells currently come back `null`. Value
-> cells are stored and served. Fixing it needs a formula parser; it is not done.
+> **Read this first.** Workers do not allow code to be generated from strings.
+> Formulas, routes and listener conditions do not need it: the engine works them
+> out itself, in the
+> [language of quilt's formulas](https://github.com/SuperInstance/quilt/blob/main/docs/formulas.md)
+> (here without `caller`, except `caller.role` in a route). `program` cells are
+> JavaScript in a string, so on a Worker (and under `wrangler dev`) they do not run:
+> they come back as an error that says so. A listener's `action` is not run either.
+> It is a line in the log, written when the formula it watches is recomputed and the
+> condition holds.
 
 ```bash
 # Deploy your own Quilt
@@ -322,6 +327,20 @@ never silent. Deploy needs the three bindings: `AI` (`[ai]`),
 `VECTORIZE` (`quilt-embeddings`, 768-dim BGE), `CACHE` (KV). Without them
 `/api/ocean/*` answers `503 ocean not deployed` — the landing page's
 LIVE/OFFLINE pill reads `/api/ocean/health`.
+
+## 🧪 Test
+
+```bash
+npm test
+```
+
+One of the tests starts `wrangler dev --local` and asks a sheet for its formulas,
+on workerd with a local D1.
+
+`src/expression.ts`, the language of formulas, is an unchanged copy of the file in
+quilt (`packages/core/src/expression.ts`). Change it there and copy it here; a test
+checks its hash. When a quilt-core that exports `compileExpression` is on npm, an
+import can take its place.
 
 ## 📦 Build targets
 

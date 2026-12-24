@@ -19,6 +19,8 @@
 // =============================================================================
 
 import { handleLiveKeys } from './livekeys.ts';
+// The language of formulas, an unchanged copy of quilt's packages/core/src/expression.ts
+import { compileExpression, FORMULA_HELPERS, referencedIds, rewriteIds, UnsupportedFormulaError } from './expression.ts';
 
 // ============================================================================
 //  Cell kinds
@@ -172,24 +174,13 @@ export class D1Storage implements CellStorage {
     }
     // Replace edges
     await this.db.prepare('DELETE FROM edges WHERE sheet_id = ?').bind(sheetId).run();
-    for (const [from, to] of cells.flatMap(c => (c.config.expr ? this.findDeps(c.config.expr) : []).map(d => [d, c.id] as [string, string]))) {
+    const ids = cells.map(c => c.id);
+    for (const [from, to] of cells.flatMap(c => findDeps(c, ids).map(d => [d, c.id] as [string, string]))) {
       await this.db
         .prepare('INSERT OR REPLACE INTO edges (sheet_id, from_id, to_id) VALUES (?, ?, ?)')
         .bind(sheetId, from, to)
         .run();
     }
-  }
-
-  private findDeps(expr: string): string[] {
-    const deps = new Set<string>();
-    const matches = expr.matchAll(/([a-zA-Z_][a-zA-Z0-9_.]*)/g);
-    for (const m of matches) {
-      const id = m[1];
-      if (!['true', 'false', 'null', 'Math', 'JSON', 'Date', 'Array', 'Object', 'String', 'Number'].includes(id)) {
-        deps.add(id);
-      }
-    }
-    return [...deps];
   }
 
   async getValue(sheetId: string, cellId: string): Promise<{ value: any; t: number } | null> {
@@ -354,6 +345,20 @@ export class CloudflareAI {
 //  YAML sheet parser (subset)
 // ============================================================================
 
+function scalar(text: string): any {
+  if (text === 'true') return true;
+  if (text === 'false') return false;
+  if (text === 'null') return null;
+  return text !== '' && !isNaN(Number(text)) ? Number(text) : unquote(text);
+}
+
+/** The text in a pair of quotes. A quote on one side only is part of the text: `name + '!'`. */
+function unquote(text: string): string {
+  const [, quote, inside] = text.match(/^(["'])(.*)\1$/) || [];
+  if (quote === undefined) return text;
+  return quote === '"' ? inside.replace(/\\(["\\])/g, '$1') : inside.replace(/''/g, "'");
+}
+
 export function parseSheet(yaml: string): Sheet {
   const lines = yaml.split('\n');
   const cells: Cell[] = [];
@@ -368,7 +373,7 @@ export function parseSheet(yaml: string): Sheet {
     const idMatch = line.match(/^\s*-\s*id:\s*(.+?)\s*$/);
     if (idMatch) {
       if (current) cells.push(current);
-      current = { id: idMatch[1].replace(/^["']|["']$/g, ''), kind: 'value', config: {} };
+      current = { id: unquote(idMatch[1]), kind: 'value', config: {} };
       i++;
       continue;
     }
@@ -382,7 +387,7 @@ export function parseSheet(yaml: string): Sheet {
       }
 
       const em = line.match(/^\s+expr:\s*(.+?)\s*$/);
-      if (em) { current.config.expr = em[1].replace(/^["']|["']$/g, ''); i++; continue; }
+      if (em) { current.config.expr = unquote(em[1]); i++; continue; }
 
       const cm = line.match(/^\s+code:\s*[|>]-?\s*$/);
       if (cm) {
@@ -403,12 +408,12 @@ export function parseSheet(yaml: string): Sheet {
         continue;
       }
 
+      const dm = line.match(/^\s+default:\s*(.+?)\s*$/);
+      if (dm) { current.config.default = scalar(dm[1]); i++; continue; }
+
       const vm = line.match(/^\s+value:\s*(.+?)\s*$/);
       if (vm) {
-        let v: any = vm[1];
-        if (v === 'true') v = true; else if (v === 'false') v = false; else if (v === 'null') v = null;
-        else if (!isNaN(Number(v)) && v !== '') v = Number(v);
-        else v = v.replace(/^["']|["']$/g, '');
+        const v = scalar(vm[1]);
         current.value = v;
         current.config.value = v;
         i++;
@@ -425,12 +430,12 @@ export function parseSheet(yaml: string): Sheet {
           if (!l.trim()) { i++; continue; }
           const lm = l.match(/^(\s*)-\s*when:\s*(.+?)\s*$/);
           if (!lm || lm[1].length <= indent) break;
-          const when = lm[2].replace(/^["']|["']$/g, '');
+          const when = unquote(lm[2]);
           i++;
           let expr = '';
           if (i < lines.length) {
             const em2 = lines[i].match(/^\s+expr:\s*(.+?)\s*$/);
-            if (em2) { expr = em2[1].replace(/^["']|["']$/g, ''); i++; }
+            if (em2) { expr = unquote(em2[1]); i++; }
           }
           routes.push({ when, expr });
         }
@@ -439,37 +444,31 @@ export function parseSheet(yaml: string): Sheet {
       }
 
       const pm = line.match(/^\s+prompt:\s*(.+?)\s*$/);
-      if (pm) { current.config.prompt = pm[1].replace(/^["']|["']$/g, ''); i++; continue; }
+      if (pm) { current.config.prompt = unquote(pm[1]); i++; continue; }
 
       const modm = line.match(/^\s+model:\s*(.+?)\s*$/);
-      if (modm) { current.config.model = modm[1].replace(/^["']|["']$/g, ''); i++; continue; }
+      if (modm) { current.config.model = unquote(modm[1]); i++; continue; }
 
       const wm = line.match(/^\s+watch:\s*(.+?)\s*$/);
-      if (wm) { current.config.watch = wm[1].replace(/^["']|["']$/g, ''); i++; continue; }
+      if (wm) { current.config.watch = unquote(wm[1]); i++; continue; }
 
       const cdm = line.match(/^\s+condition:\s*(.+?)\s*$/);
-      if (cdm) { current.config.condition = cdm[1].replace(/^["']|["']$/g, ''); i++; continue; }
+      if (cdm) { current.config.condition = unquote(cdm[1]); i++; continue; }
 
       const am = line.match(/^\s+action:\s*(.+?)\s*$/);
-      if (am) { current.config.action = am[1].replace(/^["']|["']$/g, ''); i++; continue; }
+      if (am) { current.config.action = unquote(am[1]); i++; continue; }
 
       const dsc = line.match(/^\s+description:\s*(.+?)\s*$/);
-      if (dsc) { current.config.description = dsc[1].replace(/^["']|["']$/g, ''); i++; continue; }
+      if (dsc) { current.config.description = unquote(dsc[1]); i++; continue; }
     }
     i++;
   }
   if (current) cells.push(current);
 
   // Compute edges from formula deps
+  const ids = cells.map(c => c.id);
   for (const cell of cells) {
-    if (cell.config.expr) {
-      const deps = findDeps(cell.config.expr);
-      for (const dep of deps) {
-        if (cells.some(c => c.id === dep) && dep !== cell.id) {
-          edges.push([dep, cell.id]);
-        }
-      }
-    }
+    for (const dep of findDeps(cell, ids)) edges.push([dep, cell.id]);
     if (cell.config.watch && cell.config.watch !== cell.id) {
       edges.push([cell.config.watch, cell.id]);
     }
@@ -481,17 +480,19 @@ export function parseSheet(yaml: string): Sheet {
   return { id: 'default', cells, edges };
 }
 
-function findDeps(expr: string): string[] {
+/** The other cells that a formula or the routes of a router read. */
+function findDeps(cell: Cell, ids: Iterable<string>): string[] {
+  const { expr, routes } = cell.config;
   const deps = new Set<string>();
-  const matches = expr.matchAll(/([a-zA-Z_][a-zA-Z0-9_.]*)/g);
-  for (const m of matches) {
-    const id = m[1];
-    if (!['true', 'false', 'null', 'Math', 'JSON', 'Date', 'Array', 'Object', 'String', 'Number', 'undefined'].includes(id)) {
-      deps.add(id);
-    }
+  for (const text of [expr, ...(routes || []).flatMap(route => [route.when, route.expr])]) {
+    if (text) for (const id of referencedIds(text, ids)) deps.add(id);
   }
+  deps.delete(cell.id);
   return [...deps];
 }
+
+/** Formulas that read each other in a circle. */
+class CircularReference extends Error {}
 
 // ============================================================================
 //  The Quilt engine
@@ -508,7 +509,7 @@ export interface EngineOptions {
 
 export class QuiltEngine {
   private cells = new Map<string, Cell>();
-  private values = new Map<string, { value: any; t: number; author: string }>();
+  private values = new Map<string, { value: any; t: number; author: string; error?: string }>();
   private listeners: Array<{ cell: Cell; watch: string; condition?: string; action?: string }> = [];
   private edges: [string, string][] = [];
   private eventLog: CellEvent[] = [];
@@ -577,6 +578,9 @@ export class QuiltEngine {
     }
     const entry = this.values.get(id);
     if (!entry) return { data: null, status: 'error', error: { message: 'not found' }, computedAt: Date.now(), t: 0, author: this.author };
+    if (entry.error !== undefined) {
+      return { data: null, status: 'error', error: { message: entry.error }, computedAt: Date.now(), t: entry.t, author: entry.author };
+    }
     return { data: entry.value, status: 'ready', computedAt: Date.now(), t: entry.t, author: entry.author };
   }
 
@@ -588,23 +592,22 @@ export class QuiltEngine {
     return out;
   }
 
+  /** Recompute everything downstream of a cell, each cell once and after the cells it reads. */
   async cascade(rootId: string): Promise<void> {
-    const visited = new Set<string>();
-    const queue = [rootId];
-    while (queue.length) {
-      const id = queue.shift()!;
-      if (visited.has(id)) continue;
-      visited.add(id);
-      for (const [from, to] of this.edges) {
-        if (from === id && !visited.has(to)) {
-          await this.compute(to);
-          queue.push(to);
-        }
-      }
-    }
+    const seen = new Set<string>();
+    const order: string[] = [];
+    const visit = (id: string): void => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      for (const [from, to] of this.edges) if (from === id) visit(to);
+      order.unshift(id);
+    };
+    visit(rootId);
+    for (const id of order) if (id !== rootId) await this.compute(id);
   }
 
-  async compute(id: string): Promise<any> {
+  /** @param path - the formulas that are waiting for this cell */
+  async compute(id: string, path: string[] = []): Promise<any> {
     const cell = this.cells.get(id);
     if (!cell) return null;
 
@@ -615,6 +618,7 @@ export class QuiltEngine {
           value = cell.value !== undefined ? cell.value : this.values.get(id)?.value;
           break;
         case CellKind.Formula:
+          await this.computeDeps(cell, path);
           value = this.evalFormula(cell);
           break;
         case CellKind.Program:
@@ -642,41 +646,52 @@ export class QuiltEngine {
           value = await this.evalAiCode(cell);
           break;
         case CellKind.Router:
+          await this.computeDeps(cell, path);
           value = this.evalRouter(cell);
           break;
         default:
-          value = cell.value !== undefined ? cell.value : null;
+          value = cell.value ?? cell.config.default ?? null;
       }
       const t = this.tick();
       this.values.set(id, { value, t, author: this.author });
       // Fire listeners
       for (const listener of this.listeners) {
         if (listener.watch === id) {
-          this.fireListener(listener, value);
+          this.fireListener(listener);
         }
       }
       return value;
     } catch (e: any) {
-      const error = { data: null, status: 'error', error: { message: e.message, stack: e.stack }, computedAt: Date.now(), t: 0, author: this.author };
-      this.values.set(id, { value: null, t: 0, author: this.author });
-      return error;
+      const message = e instanceof Error ? e.message : String(e);
+      this.values.set(id, { value: undefined, t: 0, author: this.author, error: message });
+      // Every formula in the circle, and every formula that reads it, has no value.
+      if (e instanceof CircularReference && path.length > 0) throw e;
+      return { data: null, status: 'error', error: { message }, computedAt: Date.now(), t: 0, author: this.author };
     }
   }
 
-  private evalFormula(cell: Cell): any {
-    if (!cell.config.expr) return null;
-    const env: Record<string, any> = {};
-    for (const [from, to] of this.edges) {
-      if (to === cell.id) {
-        const v = this.values.get(from)?.value;
-        env[from] = v;
-        // also expose underscored alias
-        env[from.replace(/\./g, '_')] = v;
+  /** A formula reads the values that the cells have, so they must have one. */
+  private async computeDeps(cell: Cell, path: string[]): Promise<void> {
+    const here = [...path, cell.id];
+    for (const dep of findDeps(cell, this.cells.keys())) {
+      if (here.includes(dep)) {
+        throw new CircularReference(`circular reference: ${[...here.slice(here.indexOf(dep)), dep].join(' -> ')}`);
       }
+      const known = this.values.get(dep);
+      if (!known || known.error !== undefined) await this.compute(dep, here);
     }
-    const expr = cell.config.expr.replace(/([a-zA-Z_][a-zA-Z0-9_.]*)/g, (m) => m.includes('.') ? m.replace(/\./g, '_') : m);
-    const fn = new Function('Math', 'JSON', 'Date', 'with(arguments[3]) { return (' + expr + '); }');
-    return fn(Math, JSON, Date, env);
+  }
+
+  /** Work out one expression over the values of the cells. */
+  private evaluate(expr: string, names: Record<string, unknown> = {}): any {
+    const cells: Record<string, unknown> = {};
+    for (const [id, entry] of this.values) cells[id] = entry.value;
+    const text = expr.startsWith('=') ? expr.slice(1) : expr;
+    return compileExpression(rewriteIds(text, this.cells.keys()))({ ...FORMULA_HELPERS, ...names, cells });
+  }
+
+  private evalFormula(cell: Cell): any {
+    return cell.config.expr ? this.evaluate(cell.config.expr) : null;
   }
 
   private async evalProgram(cell: Cell): Promise<any> {
@@ -743,21 +758,14 @@ export class QuiltEngine {
 
   private evalRouter(cell: Cell): any {
     if (!cell.config.routes) return null;
-    const env: Record<string, any> = {};
-    for (const [from, to] of this.edges) {
-      if (to === cell.id) {
-        env[from] = this.values.get(from)?.value;
-      }
-    }
+    const caller = { role: 'caller' };
     for (const route of cell.config.routes) {
       try {
-        const fn = new Function('caller', 'with(arguments[0]) { return (' + route.when + '); }');
-        if (fn({ role: 'caller', ...env })) {
-          const expr = route.expr.replace(/([a-zA-Z_][a-zA-Z0-9_.]*)/g, m => m.includes('.') ? m.replace(/\./g, '_') : m);
-          const valueFn = new Function('with(arguments[0]) { return (' + expr + '); }');
-          return valueFn(env);
-        }
-      } catch { /* ignore */ }
+        if (this.evaluate(route.when, { caller })) return this.evaluate(route.expr, { caller });
+      } catch (e) {
+        // Nobody knows if this route matches, so the next one may be wrong.
+        if (e instanceof UnsupportedFormulaError) throw e;
+      }
     }
     return null;
   }
@@ -774,18 +782,13 @@ export class QuiltEngine {
     return this.resolveTemplate(input);
   }
 
-  private fireListener(listener: any, value: any): void {
+  private fireListener(listener: { cell: Cell; condition?: string; action?: string }): void {
+    const { cell, condition, action } = listener;
     try {
-      let conditionMet = true;
-      if (listener.condition) {
-        const env: Record<string, any> = { [listener.watch]: value };
-        const fn = new Function('with(arguments[0]) { return (' + listener.condition + '); }');
-        conditionMet = !!fn(env);
-      }
-      if (conditionMet && listener.action) {
-        console.log(`[listener:${listener.cell.id}] ${listener.action}`);
-      }
-    } catch { /* ignore */ }
+      if ((!condition || this.evaluate(condition)) && action) console.log(`[listener:${cell.id}] ${action}`);
+    } catch (e: any) {
+      console.warn(`[listener:${cell.id}] did not fire: ${e.message}`);
+    }
   }
 
   listCells(): string[] { return [...this.cells.keys()]; }
@@ -886,7 +889,7 @@ export default {
     }
   },
 
-  async scheduled(_event: ScheduledEvent, _env: Env, _ctx: ExecutionContext): Promise<void> {
+  async scheduled(_event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
     // Run sensor cells on a schedule (cron trigger)
     const storage = new D1Storage(env.DB);
     const engine = new QuiltEngine({ storage });
@@ -1079,7 +1082,7 @@ async function handleOcean(req: Request, env: Env, url: URL, ctx?: ExecutionCont
   return new Response('Not found: ' + url.pathname, { status: 404, headers: corsHeaders() });
 }
 
-async function handleMCP(req: Request, _env: Env, _ctx: ExecutionContext): Promise<Response> {
+async function handleMCP(req: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
   const body = await req.json() as any;
   const { method, params, id } = body;
   const storage = new D1Storage(env.DB);
