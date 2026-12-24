@@ -4,15 +4,22 @@
 
 The same cell model, the same YAML sheets, but every cell is persisted in D1, every value is searchable via Vectorize, every state change fans out across the edge. Build a personal data mesh that lives on Cloudflare's infrastructure.
 
+> **Read this first.** Workers do not allow code to be generated from strings, and
+> this engine evaluates formulas, programs and listeners with `new Function`. On a
+> Worker (and under `wrangler dev`) those cells currently come back `null`. Value
+> cells are stored and served. Fixing it needs a formula parser; it is not done.
+
 ```bash
 # Deploy your own Quilt
-npm install -g wrangler
-wrangler init my-quilt --from quilt-cloudflare
-cd my-quilt
-wrangler d1 create quilt-db
-wrangler vectorize create quilt-embeddings --dimensions=768
-wrangler deploy
-# → https://my-quilt.your-account.workers.dev
+git clone https://github.com/SuperInstance/quilt-cloudflare
+cd quilt-cloudflare && npm install
+npx wrangler d1 create quilt-db
+npx wrangler vectorize create quilt-embeddings --dimensions=768
+npx wrangler kv namespace create CACHE
+# put your own database_id and KV id in wrangler.toml, then:
+npx wrangler d1 execute quilt-db --remote --file=./schema.sql
+npx wrangler deploy
+# → https://quilt-cloudflare.<your-subdomain>.workers.dev
 ```
 
 Then open the URL. You have a full Quilt runtime on the edge.
@@ -23,7 +30,7 @@ Then open the URL. You have a full Quilt runtime on the edge.
 
 ```typescript
 // src/worker.ts
-import { QuiltEngine, parseSheet, D1Storage, CloudflareAI } from 'quilt-cloudflare';
+import { QuiltEngine, parseSheet, D1Storage, CloudflareAI } from './worker';
 
 export interface Env {
   DB: D1Database;
@@ -108,41 +115,18 @@ The Quilt engine runs in a Worker. State persists in D1. Semantic search uses Ve
 - **`D1Storage`** — persist cells in D1 (SQLite at the edge)
 - **`VectorizeSearch`** — semantic search across cell values
 - **`KVCache`** — fast ephemeral state (formulas, listeners)
-- **`R2Backup`** — versioned backups in R2 object storage
 - **`CloudflareAI`** — AI cells using Workers AI (LLM, embeddings, image classification)
 - **15 cell kinds** — value, formula, program, sensor, api, listener, router, io, **ai.llm**, **ai.embed**, **ai.image**, **ai.translate**, **ai.sentiment**, **ai.summarize**, **ai.code**
 - **MCP server** — every cell is an MCP tool over HTTP/SSE
 - **Web UI** — Studio + Live + Playground, deployed as Pages
-- **CLI** — `wrangler` integration; deploy with one command
+- **HTTP API** — `/sheet`, `/cells`, `/cell/:id`, `/set/:id`; deploy with `wrangler`
 
 ---
 
 ## 🎬 30-second deploy
 
-```bash
-# 1. Install
-npm install -g wrangler
-wrangler login
-
-# 2. Clone the template
-wrangler init my-quilt --from quilt-cloudflare
-cd my-quilt
-
-# 3. Provision resources
-wrangler d1 create quilt-db
-wrangler vectorize create quilt-embeddings --dimensions=768
-wrangler kv:namespace create CACHE
-
-# 4. Bind them in wrangler.toml
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "quilt-db"
-# database_id = "..."
-
-# 5. Deploy
-wrangler deploy
-# → https://my-quilt.YOUR_SUBDOMAIN.workers.dev
-```
+The commands are at the top of this page. There is no `wrangler init` template
+and no npm package; you deploy this repository itself.
 
 You now have a personal Quilt running on Cloudflare's edge.
 
@@ -254,7 +238,7 @@ CREATE INDEX idx_history_cell ON history(sheet_id, cell_id, t);
 
 ```typescript
 // src/worker.ts
-import { QuiltEngine, parseSheet, D1Storage } from 'quilt-cloudflare';
+import { QuiltEngine, parseSheet, D1Storage } from './worker';
 
 export default {
   async fetch(req: Request, env: Env) {
@@ -288,20 +272,12 @@ export default {
 };
 ```
 
-### The CLI
+### Talking to it
 
 ```bash
-# Load a sheet
-quilt-cloudflare load ./weather.yaml --url https://my-quilt.workers.dev
-
-# Get a cell
-quilt-cloudflare get budget.total --url https://my-quilt.workers.dev
-
-# Set a value
-quilt-cloudflare set budget.total 6000 --url https://my-quilt.workers.dev
-
-# Tail the event log
-quilt-cloudflare tail --url https://my-quilt.workers.dev
+curl -X POST --data-binary @examples/weather-ai.yaml https://YOUR_WORKER.workers.dev/sheet
+curl https://YOUR_WORKER.workers.dev/cells
+curl -X POST -d '{"value":6000}' https://YOUR_WORKER.workers.dev/set/budget.total
 ```
 
 ---
@@ -365,7 +341,7 @@ npm run deploy         # Deploy worker + UI
 - [x] Workers AI integration (LLM, embed, image, translate, sentiment, summarize, code)
 - [x] MCP server over HTTP/SSE
 - [x] Pages UI (Studio + Live + Playground)
-- [x] CLI
+- [ ] CLI
 - [ ] Durable Objects for stateful sheets (multi-region consistency)
 - [ ] Quarantine Cells (compute at the edge, in a sandboxed isolate)
 - [ ] Real-time WebSocket mesh (Cloudflare Realtime / Durable Objects)
